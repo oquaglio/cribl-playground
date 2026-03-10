@@ -1,0 +1,126 @@
+version: "3.8"
+
+# ============================================================
+# Cribl Learning Playground
+# ============================================================
+# Services:
+#   cribl       - Cribl Stream (data router/processor) - UI at http://localhost:9000
+#   elasticsearch - Storage backend for processed logs
+#   kibana      - Visualise data at http://localhost:5601
+#   demo        - Python container with all demo scripts
+# ============================================================
+
+services:
+
+  # ----------------------------------------------------------
+  # Cribl Stream (single-instance / standalone mode)
+  # ----------------------------------------------------------
+  cribl:
+    image: cribl/cribl:latest
+    container_name: cribl-stream
+    hostname: cribl-stream
+    environment:
+      - CRIBL_ADMIN_PASSWORD=${CRIBL_ADMIN_PASSWORD:-Admin1234!}
+      - CRIBL_DIST_MODE=single        # standalone (no distributed cluster)
+    ports:
+      - "9000:9000"   # Web UI  →  http://localhost:9000  (admin / Admin1234!)
+      - "8088:8088"   # HTTP Event Collector (HEC) - Splunk-compatible ingest
+      - "9514:9514"   # TCP Syslog input
+      - "9514:9514/udp" # UDP Syslog input
+    volumes:
+      - cribl_data:/opt/cribl/data
+    networks:
+      - playground
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/api/v1/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  # Elasticsearch  (log / event store)
+  # ----------------------------------------------------------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.3
+    container_name: elasticsearch
+    hostname: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false   # disabled for ease of learning
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+      - cluster.name=cribl-playground
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    networks:
+      - playground
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9200/_cluster/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  # Kibana  (visualisation)
+  # ----------------------------------------------------------
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.11.3
+    container_name: kibana
+    hostname: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - XPACK_SECURITY_ENABLED=false
+    ports:
+      - "5601:5601"   # UI  →  http://localhost:5601
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - playground
+    restart: unless-stopped
+
+  # ----------------------------------------------------------
+  # Python Demo Container
+  # All demo scripts live in /demo inside the container.
+  # Run individual scripts with:
+  #   docker compose exec demo python /demo/01_hec_sender.py
+  # ----------------------------------------------------------
+  demo:
+    build:
+      context: ./python
+      dockerfile: Dockerfile
+    container_name: cribl-demo
+    hostname: demo
+    environment:
+      - CRIBL_URL=http://cribl:9000
+      - CRIBL_HEC_URL=http://cribl:8088
+      - CRIBL_HEC_TOKEN=${CRIBL_HEC_TOKEN:-criblmaster}
+      - CRIBL_USER=${CRIBL_USER:-admin}
+      - CRIBL_PASS=${CRIBL_ADMIN_PASSWORD:-Admin1234!}
+      - SYSLOG_HOST=cribl
+      - SYSLOG_TCP_PORT=9514
+      - ES_URL=http://elasticsearch:9200
+    volumes:
+      - ./python:/demo   # mount scripts so edits take effect immediately
+    depends_on:
+      cribl:
+        condition: service_healthy
+    networks:
+      - playground
+    # Keep the container alive so you can exec into it
+    command: ["tail", "-f", "/dev/null"]
+    restart: unless-stopped
+
+# ----------------------------------------------------------
+volumes:
+  cribl_data:
+  es_data:
+
+networks:
+  playground:
+    driver: bridge
